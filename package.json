@@ -1,0 +1,49 @@
+{
+  "name": "ai-qa",
+  "version": "0.3.0",
+  "description": "Local MCP server that gives AI coding agents eyes to observe and interact with websites for QA.",
+  "type": "module",
+  "bin": {
+    "ai-qa": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc && node scripts/build-ui.mjs",
+    "build:server": "tsc",
+    "build:ui": "node scripts/build-ui.mjs",
+    "dev": "tsx src/index.ts",
+    "dev:ui": "cd src/dashboard-ui && npm run dev",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "mcp",
+    "ai",
+    "qa",
+    "playwright",
+    "claude"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.0",
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "hono": "^4.6.0",
+    "open": "^10.1.0",
+    "pino": "^9.5.0",
+    "playwright": "^1.48.0",
+    "ws": "^8.18.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/ws": "^8.5.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

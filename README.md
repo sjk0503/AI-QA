@@ -1,0 +1,225 @@
+# AI-QA
+
+> AI 코딩 에이전트에게 **눈**을 붙여주는 로컬 MCP 서버.
+> AI 가 직접 브라우저를 열고, 버튼을 누르고, 변한 것을 보고, 이슈를 기록합니다 — 당신은 **대시보드**로 실시간 관찰.
+
+**바이브 코딩으로 만든 코드가 실제로 돌아가는지 AI 스스로 검증하게 한다** — 이게 이 도구의 존재 이유입니다.
+
+- 전송: MCP stdio + 로컬 HTTP/WebSocket 대시보드 (`http://localhost:7823`)
+- 브라우저: Playwright Chromium **헤드풀** (사용자가 눈으로 감시 가능)
+- 11 개 MCP 도구 · 실시간 대시보드 · JSON/Markdown 리포트 자동 생성
+
+---
+
+## 1. 빠른 시작
+
+```bash
+# 최초 1회
+npm install
+npx playwright install chromium
+
+# 빌드 + 실행
+npm run build
+node dist/index.js
+```
+
+터미널에서 직접 실행하면(TTY) 기본 브라우저에 대시보드가 자동으로 열립니다. MCP 클라이언트(Claude Code 등)가 spawn 한 경우에는 자동 오픈을 건너뜁니다(의도).
+
+**개발 루프**:
+
+```bash
+npm run dev       # tsx 로 백엔드 핫리로드
+npm run dev:ui    # Vite 대시보드 개발 서버 (http://localhost:5173)
+```
+
+---
+
+## 2. MCP 클라이언트에 연결
+
+### Claude Code (CLI)
+
+```bash
+claude mcp add ai-qa --scope user -- node /ABSOLUTE/PATH/TO/AI-QA/dist/index.js
+claude mcp list   # ai-qa · ✓ Connected 확인
+```
+
+Claude Code 재시작 후 `/mcp` 로 확인. 해제는 `claude mcp remove ai-qa --scope user`.
+
+### Claude Desktop (GUI)
+
+`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
+
+```json
+{
+  "mcpServers": {
+    "ai-qa": {
+      "command": "node",
+      "args": ["/ABSOLUTE/PATH/TO/AI-QA/dist/index.js"]
+    }
+  }
+}
+```
+
+Claude Desktop 재시작.
+
+### opencode 등 기타 stdio 지원 MCP 클라이언트
+
+`command: node`, `args: ["/ABSOLUTE/PATH/TO/AI-QA/dist/index.js"]` 로 동일한 패턴.
+
+### AI 에게 사용법 알리기
+
+[`USAGE_PROMPT.md`](./USAGE_PROMPT.md) 의 내용을 시스템 프롬프트 / CLAUDE.md / opencode rules 등에 붙여넣으세요. AI 가 스크린샷 남발하지 않고 `click_and_verify` 의 `expectation` 을 제대로 적는 등, 도구를 기획 의도대로 쓰도록 가이드합니다.
+
+---
+
+## 3. MCP 도구 (11 개)
+
+모든 도구는 항상 `{ "success": true, ... }` 또는 `{ "success": false, "error": "..." }` 를 반환합니다. throw 하지 않습니다.
+
+| 카테고리 | 도구 | 필수 입력 | 설명 |
+|---|---|---|---|
+| **세션** | `start_qa_session` | `url` | Chromium 헤드풀 실행 + 네비게이션 + 세션 디렉토리 생성. 모든 도구보다 먼저 호출. |
+|  | `end_qa_session` | — | `report.json` + `report.md` 생성, 브라우저 종료. |
+| **관찰** | `observe_page` | — | URL/title/interactive elements/visible text. **액션 사이에 반드시** 호출. |
+|  | `capture_screenshot` | `reason` | PNG 로 저장하고 절대 경로 반환. base64 는 요청 시에만. |
+|  | `get_console_logs` | — | 기본 `since_last_action: true`. `level: "error" \| "warn" \| "all"`. |
+|  | `get_network_errors` | — | 4xx/5xx/실패 요청. 기본 `since_last_action: true`. |
+| **상호작용** | `click_and_verify` | `selector`, `expectation` | 클릭 + wait + before/after diff. 판단은 AI 가. |
+|  | `fill_input` | `selector`, `value` | input/textarea/contenteditable 값 교체. |
+|  | `navigate` | `url` | 같은 세션에서 URL 이동. |
+| **기록** | `log_issue` | `severity`, `title`, `description` | 자동 스크린샷 + 콘솔/네트워크 맥락 첨부. |
+|  | `log_observation` | `note` | 버그 아닌 관찰 메모. |
+
+---
+
+## 4. 실제 사용 예시
+
+Claude Code / Claude Desktop 에게 자연어로 시키면 됩니다.
+
+### 예시 1 — example.com 스모크 (빠른 확인용)
+
+```
+ai-qa 로 https://example.com QA 해줘.
+세션 시작 → 페이지 파악 → "More information..." 링크 클릭해서 iana.org 로 이동하는지 확인.
+diff.urlChanged 가 true 면 observation 으로 "navigation OK" 기록하고 세션 종료해줘.
+```
+
+### 예시 2 — 로컬 앱 QA
+
+```
+localhost:3000 회원가입 플로우 QA 해줘.
+1. start_qa_session
+2. observe_page 로 "회원가입" 링크 확인
+3. 클릭 후 폼 나오는지 (click_and_verify, expectation: "이메일/비번/이름 입력창 표시")
+4. fill_input 으로 test@example.com / 약한비번 / 홍길동 입력
+5. 제출 버튼 클릭 — 약한 비번이니 "비밀번호가 너무 짧습니다" 류 에러가 떠야 함. 안 뜨면 log_issue (major).
+6. 강한 비번으로 재시도 → 대시보드 진입 확인.
+7. get_console_logs 와 get_network_errors 확인해서 에러 있으면 기록.
+8. end_qa_session(summary: "회원가입 기본 검증 결과...")
+```
+
+### 예시 3 — 일부러 터진 페이지에 던져서 리포트 확인
+
+```
+ai-qa 로 https://httpstat.us/500 검사해줘.
+get_network_errors 로 500 감지 후 log_issue(severity: critical)로 기록.
+end_qa_session 후 리포트 경로 알려줘 — 내가 직접 열어볼게.
+```
+
+---
+
+## 5. 설정 파일
+
+`~/.ai-qa/config.json` 에 아래 키들을 원하는 만큼만 넣으면 기본값을 덮어씁니다.
+
+```json
+{
+  "dashboardPort": 7823,
+  "defaultWaitMs": 1500,
+  "screenshotQuality": 70,
+  "previewIntervalMs": 2000,
+  "browserArgs": []
+}
+```
+
+| 키 | 기본값 | 의미 |
+|---|---|---|
+| `dashboardPort` | 7823 | 대시보드 HTTP/WS 포트. 사용 중이면 +1 씩 시도. |
+| `defaultWaitMs` | 1500 | `click_and_verify` 의 기본 대기 시간 (입력에서 명시하면 그쪽 우선). |
+| `screenshotQuality` | 70 | 라이브 프리뷰 JPEG 품질 (1-100). |
+| `previewIntervalMs` | 2000 | 라이브 프리뷰 캡처 주기 (500 이상). |
+| `browserArgs` | `[]` | Chromium 추가 실행 인자 (예: `["--disable-web-security"]`). |
+
+파일이 없거나 잘못되면 기본값으로 동작하며 stderr 에 경고만 찍힙니다.
+
+---
+
+## 6. 세션 디렉토리
+
+매 세션마다 아래 구조가 만들어집니다:
+
+```
+~/.ai-qa/sessions/qa_xxxxxxxx/
+├── state.json               # 실시간 상태 덤프 (issue/observation 기록 직후)
+├── screenshots/
+│   ├── 1729389234123.png
+│   └── ...
+├── report.json              # end_qa_session 시 생성
+└── report.md                # 스크린샷이 상대경로로 임베드됨
+```
+
+- `state.json` 은 세션 중간에 프로세스가 죽어도 남아있어 포스트모템 가능.
+- 브라우저가 **예상치 못하게 닫히면** (유저가 X 누름 등) 세션이 자동 종료되며 `report.{json,md}` 가 "Browser disconnected unexpectedly" 주석과 함께 생성됩니다.
+
+---
+
+## 7. 대시보드
+
+`http://localhost:7823` 을 다른 모니터에 띄워놓고 AI 가 뭐 하는지 실시간 관찰:
+
+- **좌측 상단**: 라이브 프리뷰 (2 초 간격, 해시가 같으면 전송 생략 → 정적 페이지는 조용함)
+- **좌측 하단**: 현재 실행 중인 MCP 도구 이름 + 입력 + 경과 시간
+- **우측 상단**: Timeline (session → action → issue → screenshot → navigation 순차)
+- **우측 하단**: Issues 리스트 (severity 색상) · 클릭 시 모달에서 스크린샷 + 콘솔 + 네트워크 맥락
+- **최상단 바**: LIVE 인디케이터 · 통계 · 세션 종료 후 report.json / report.md 다운로드 링크
+
+WebSocket: `/ws`. HTTP API: `/api/session/current`, `/api/session/:id/report`, `/api/screenshots/:sid/:file`, `/api/health`.
+
+---
+
+## 8. 문제 해결
+
+**배너가 안 보여요** — Claude Code 가 spawn 한 경우 배너는 Claude Code 의 MCP 로그 창(또는 `claude mcp get ai-qa`)으로 갑니다. 포트는 `lsof -i :7823` 으로도 확인 가능.
+
+**브라우저가 두 개 떠요** — 정상입니다. 이전 세션의 Chromium 이 안 닫혔을 수 있음. `end_qa_session` 을 반드시 호출하거나, 필요 시 수동으로 닫으세요. 자동 감지되어 세션이 정리됩니다.
+
+**스크린샷이 모델에 전달이 안 돼요** — Claude Code 의 알려진 버그([#31208](https://github.com/anthropics/claude-code/issues/31208))로 MCP `ImageContent` 를 텍스트로 취급합니다. 그래서 이 도구는 **경로 우선** · base64 는 옵트인입니다. 모델이 스크린샷을 "보려면" 반환된 path 로 `Read` 도구 등으로 열어야 합니다.
+
+**대시보드 UI 수정 후 반영 안 됨** — `npm run build` 로 `dist/dashboard-ui/` 까지 다시 생성하거나, 개발 중이면 `npm run dev:ui` (5173 포트) 사용.
+
+**포트 7823 이 점유됨** — 7824, 7825, ... 로 자동 이동합니다. 배너의 URL 을 확인하세요.
+
+---
+
+## 9. 디자인 원칙 (간단히)
+
+- **판단은 AI 가, 도구는 raw data 만** — `click_and_verify` 는 성공/실패를 결정하지 않고 `diff` 만 돌려줍니다.
+- **모든 도구는 throw 하지 않음** — 에러도 `{ success: false, error }` 로 포장.
+- **stdout 은 MCP 전용** — 모든 로그/배너는 stderr (fd 2).
+- **디스크는 보조, 메모리가 주** — disk 쓰기 실패해도 세션은 계속. fsync 대기 없음.
+- **헤드풀 only** — 사용자가 AI 의 실수를 눈으로 잡을 수 있어야 함.
+- **싱글 활성 세션** — 한 명의 개발자 = 하나의 QA 흐름. 멀티플렉싱은 필요 생기면.
+
+---
+
+## 환경
+
+- Node.js **≥ 20**
+- macOS / Linux / Windows (Playwright Chromium 이 도는 곳)
+- `LOG_LEVEL=debug` 환경변수로 verbose 로그 (stderr)
+
+---
+
+## 라이선스
+
+MIT
