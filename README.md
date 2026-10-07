@@ -17,7 +17,7 @@
 
 - 전송: MCP stdio + 로컬 HTTP/WebSocket 대시보드 (`http://localhost:7823`)
 - 브라우저: Playwright Chromium **헤드풀** (사용자가 눈으로 감시 가능)
-- 11 개 MCP 도구 · 실시간 대시보드 · JSON/Markdown 리포트 자동 생성
+- 13 개 MCP 도구 · 실시간 대시보드 · JSON/Markdown 리포트 자동 생성
 
 ---
 
@@ -82,7 +82,7 @@ Claude Desktop 재시작.
 
 ---
 
-## 3. MCP 도구 (11 개)
+## 3. MCP 도구 (13 개)
 
 모든 도구는 항상 `{ "success": true, ... }` 또는 `{ "success": false, "error": "..." }` 를 반환합니다. throw 하지 않습니다.
 
@@ -97,6 +97,8 @@ Claude Desktop 재시작.
 | **상호작용** | `click_and_verify` | `selector`, `expectation` | 클릭 + wait + before/after diff. 판단은 AI 가. |
 |  | `fill_input` | `selector`, `value` | input/textarea/contenteditable 값 교체. |
 |  | `navigate` | `url` | 같은 세션에서 URL 이동. |
+|  | `upload_file` | `selector`, `filePath` | `<input type="file">` 에 파일 첨부 (OS 파일 선택창 우회). |
+|  | `scroll_page` | — | `to` (`"top"` \| `"bottom"` \| 픽셀) 또는 `selector` 로 스크롤. lazy-load 콘텐츠·화면 밖 요소 접근용. |
 | **기록** | `log_issue` | `severity`, `title`, `description` | 자동 스크린샷 + 콘솔/네트워크 맥락 첨부. |
 |  | `log_observation` | `note` | 버그 아닌 관찰 메모. |
 
