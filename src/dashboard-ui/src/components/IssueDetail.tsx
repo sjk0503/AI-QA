@@ -10,7 +10,9 @@ const hh = (ts: number): string => new Date(ts).toLocaleString('en-GB', { hour12
 
 export default function IssueDetail({ issue, sessionId, onClose }: Props) {
   const screenshotUrl = issue.screenshotPath
-    ? `/api/screenshots/${sessionId}/${issue.screenshotPath.split('/').pop()}`
+    ? `/api/screenshots/${encodeURIComponent(sessionId)}/${encodeURIComponent(
+        issue.screenshotPath.split(/[\\/]/).pop() ?? '',
+      )}`
     : null;
 
   return (

@@ -59,8 +59,8 @@ export type ServerEvent =
   | { type: 'session:started'; payload: { sessionId: string; url: string; startedAt: number; goals?: string } }
   | { type: 'session:ended'; payload: { sessionId: string; reportPath: { json: string; markdown: string } } }
   | { type: 'session:snapshot'; payload: { session: QASession | null } }
-  | { type: 'action:executing'; payload: { tool: string; input: unknown; timestamp: number } }
-  | { type: 'action:completed'; payload: { tool: string; result: unknown; durationMs: number; timestamp: number } }
+  | { type: 'action:executing'; payload: { actionId?: string; tool: string; input: unknown; timestamp: number } }
+  | { type: 'action:completed'; payload: { actionId?: string; tool: string; result: unknown; durationMs: number; timestamp: number } }
   | { type: 'issue:logged'; payload: { issue: Issue } }
   | { type: 'observation:logged'; payload: { observation: Observation } }
   | { type: 'screenshot:captured'; payload: { path: string; reason: string; timestamp: number } }

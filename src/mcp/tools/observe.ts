@@ -135,6 +135,9 @@ type GetConsoleLogsResult =
 
 export async function getConsoleLogs(input: GetConsoleLogsInput): Promise<GetConsoleLogsResult> {
   try {
+    if (!session.getActiveSession()) {
+      return { success: false, error: 'No active QA session. Call start_qa_session first.' };
+    }
     const page = browser.getCurrentPage();
     if (!page) {
       return { success: false, error: 'Browser not launched. Call start_qa_session first.' };
@@ -181,6 +184,9 @@ export async function getNetworkErrors(
   input: GetNetworkErrorsInput,
 ): Promise<GetNetworkErrorsResult> {
   try {
+    if (!session.getActiveSession()) {
+      return { success: false, error: 'No active QA session. Call start_qa_session first.' };
+    }
     const page = browser.getCurrentPage();
     if (!page) {
       return { success: false, error: 'Browser not launched. Call start_qa_session first.' };

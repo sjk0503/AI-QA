@@ -31,6 +31,10 @@ npx playwright install chromium
 # 빌드 + 실행
 npm run build
 node dist/index.js
+
+# 검증
+npm test          # 대시보드 접근 제어·리포트·버퍼 단위 테스트 (node:test)
+npm run smoke     # 빌드 후 E2E 스모크 3종 (헤드풀 Chromium 창이 잠깐 뜹니다)
 ```
 
 터미널에서 직접 실행하면(TTY) 기본 브라우저에 대시보드가 자동으로 열립니다. MCP 클라이언트(Claude Code 등)가 spawn 한 경우에는 자동 오픈을 건너뜁니다(의도).
@@ -39,8 +43,10 @@ node dist/index.js
 
 ```bash
 npm run dev       # tsx 로 백엔드 핫리로드
-npm run dev:ui    # Vite 대시보드 개발 서버 (http://localhost:5173)
+npm run dev:ui    # Vite 대시보드 개발 서버 (http://localhost:5173, /api·/ws 는 127.0.0.1:7823 으로 프록시)
 ```
+
+백엔드가 7823 이 아닌 포트에 떴으면 `AI_QA_BACKEND=http://127.0.0.1:7824 npm run dev:ui` 처럼 지정합니다.
 
 ---
 
@@ -84,11 +90,11 @@ Claude Desktop 재시작.
 
 ## 3. MCP 도구 (13 개)
 
-모든 도구는 항상 `{ "success": true, ... }` 또는 `{ "success": false, "error": "..." }` 를 반환합니다. throw 하지 않습니다.
+모든 도구는 항상 `{ "success": true, ... }` 또는 `{ "success": false, "error": "..." }` 를 반환합니다. throw 하지 않습니다. 실패 응답에는 MCP 표준대로 `isError: true` 가 붙습니다.
 
 | 카테고리 | 도구 | 필수 입력 | 설명 |
 |---|---|---|---|
-| **세션** | `start_qa_session` | `url` | Chromium 헤드풀 실행 + 네비게이션 + 세션 디렉토리 생성. 모든 도구보다 먼저 호출. |
+| **세션** | `start_qa_session` | `url` | Chromium 헤드풀 실행 + 네비게이션 + 세션 디렉토리 생성. 모든 도구보다 먼저 호출. 이미 진행 중인 세션이 있으면 거절합니다(먼저 `end_qa_session`). 대상에 연결하지 못하면 브라우저를 닫고 실패를 돌려줍니다. |
 |  | `end_qa_session` | — | `report.json` + `report.md` 생성, 브라우저 종료. |
 | **관찰** | `observe_page` | — | URL/title/interactive elements/visible text. **액션 사이에 반드시** 호출. |
 |  | `capture_screenshot` | `reason` | PNG 로 저장하고 절대 경로 반환. base64 는 요청 시에만. |
@@ -97,10 +103,12 @@ Claude Desktop 재시작.
 | **상호작용** | `click_and_verify` | `selector`, `expectation` | 클릭 + wait + before/after diff. 판단은 AI 가. |
 |  | `fill_input` | `selector`, `value` | input/textarea/contenteditable 값 교체. |
 |  | `navigate` | `url` | 같은 세션에서 URL 이동. |
-|  | `upload_file` | `selector`, `filePath` | `<input type="file">` 에 파일 첨부 (OS 파일 선택창 우회). |
+|  | `upload_file` | `selector`, `filePath` | `<input type="file">` 에 파일 첨부 (OS 파일 선택창 우회). `filePath` 는 절대 경로의 일반 파일만. |
 |  | `scroll_page` | — | `to` (`"top"` \| `"bottom"` \| 픽셀) 또는 `selector` 로 스크롤. lazy-load 콘텐츠·화면 밖 요소 접근용. |
 | **기록** | `log_issue` | `severity`, `title`, `description` | 자동 스크린샷 + 콘솔/네트워크 맥락 첨부. |
 |  | `log_observation` | `note` | 버그 아닌 관찰 메모. |
+
+`url` 은 `http://`, `https://`, `file://` 만 받습니다. `javascript:`, `data:`, `chrome://` 같은 주소는 입력 검증에서 거절됩니다.
 
 ---
 
@@ -174,14 +182,15 @@ end_qa_session 후 리포트 경로 알려줘 — 내가 직접 열어볼게.
 ~/.ai-qa/sessions/qa_xxxxxxxx/
 ├── state.json               # 실시간 상태 덤프 (issue/observation 기록 직후)
 ├── screenshots/
-│   ├── 1729389234123.png
+│   ├── 1729389234123-0a1b2c.png   # <ms>-<랜덤>.png (같은 ms 에 찍어도 안 덮어씀)
 │   └── ...
 ├── report.json              # end_qa_session 시 생성
 └── report.md                # 스크린샷이 상대경로로 임베드됨
 ```
 
 - `state.json` 은 세션 중간에 프로세스가 죽어도 남아있어 포스트모템 가능.
-- 브라우저가 **예상치 못하게 닫히면** (유저가 X 누름 등) 세션이 자동 종료되며 `report.{json,md}` 가 "Browser disconnected unexpectedly" 주석과 함께 생성됩니다.
+- 브라우저나 QA 탭이 **예상치 못하게 닫히면** (유저가 X 누름 등) 세션이 자동 종료되며 `report.{json,md}` 가 "Browser closed unexpectedly" 주석과 함께 생성되고, 남은 Chromium 도 닫힙니다.
+- 스크린샷에는 로그인된 화면이 찍히므로 `~/.ai-qa`, `sessions/`, 세션 폴더는 `0700`, 리포트·상태 파일은 `0600` 으로 만듭니다(같은 Mac 의 다른 계정이 읽지 못함). 예전 버전이 만든 `~/.ai-qa`, `sessions/` 폴더 권한도 첫 세션 때 `0700` 으로 좁힙니다.
 
 ---
 
@@ -197,6 +206,14 @@ end_qa_session 후 리포트 경로 알려줘 — 내가 직접 열어볼게.
 
 WebSocket: `/ws`. HTTP API: `/api/session/current`, `/api/session/:id/report`, `/api/screenshots/:sid/:file`, `/api/health`.
 
+**접근 제어** — 대시보드는 `127.0.0.1` 에서만 듣고, 그 위에 아래를 검사합니다. 브라우저의 동일 출처 정책은 WebSocket 을 막아 주지 않아서, 예전에는 사용자가 열어 둔 아무 웹사이트나 `ws://127.0.0.1:7823/ws` 에 붙어 실시간 화면·입력값·콘솔 로그를 받아 갈 수 있었습니다.
+
+- `Host` 가 `localhost` / `127.0.0.1` / `[::1]` 이 아니면 403 (DNS 리바인딩 차단).
+- `Origin` 이 대시보드 자신(`http://localhost:<포트>` 등)이 아니면 HTTP·WebSocket 모두 403. 테스트 중인 `localhost:3000` 앱도 다른 출처라서 막힙니다. `Origin` 을 안 보내는 로컬 스크립트(스모크 테스트 등)는 허용합니다.
+- `/api/*` 는 `Sec-Fetch-Site` 가 `same-origin`/`none` 일 때만 응답 (다른 사이트가 스크린샷을 `<img>` 로 끌어다 쓰지 못함).
+- 세션 id(`qa_` + 16진수 8자)와 스크린샷 파일명을 형식으로 검사해 경로 조작을 막습니다.
+- CSP·`X-Content-Type-Options` 등 보안 헤더, API 응답은 `Cache-Control: no-store`.
+
 이슈를 클릭하면 재현 단계, 첨부 스크린샷, 이슈 시점의 콘솔·네트워크 맥락을 한 화면에서 확인할 수 있습니다.
 
 <p align="center">
@@ -209,7 +226,9 @@ WebSocket: `/ws`. HTTP API: `/api/session/current`, `/api/session/:id/report`, `
 
 **배너가 안 보여요** — Claude Code 가 spawn 한 경우 배너는 Claude Code 의 MCP 로그 창(또는 `claude mcp get ai-qa`)으로 갑니다. 포트는 `lsof -i :7823` 으로도 확인 가능.
 
-**브라우저가 두 개 떠요** — 정상입니다. 이전 세션의 Chromium 이 안 닫혔을 수 있음. `end_qa_session` 을 반드시 호출하거나, 필요 시 수동으로 닫으세요. 자동 감지되어 세션이 정리됩니다.
+**브라우저가 두 개 떠요** — 0.4.0 부터는 살아 있는 Chromium 을 재사용합니다. 그래도 남아 있다면 다른 Claude Code 세션이 띄운 ai-qa 일 수 있습니다(세션마다 프로세스가 하나씩 뜹니다). MCP 클라이언트가 종료되면(stdin 이 닫히면) ai-qa 도 Chromium 을 닫고 스스로 종료합니다.
+
+**다른 창에서 대시보드가 403 이에요** — 접근 제어 때문입니다. 배너에 찍힌 `http://localhost:<포트>` 또는 `http://127.0.0.1:<포트>` 로 직접 여세요. 리버스 프록시나 다른 호스트 이름을 거치면 막힙니다.
 
 **스크린샷이 모델에 전달이 안 돼요** — Claude Code 의 알려진 버그([#31208](https://github.com/anthropics/claude-code/issues/31208))로 MCP `ImageContent` 를 텍스트로 취급합니다. 그래서 이 도구는 **경로 우선** · base64 는 옵트인입니다. 모델이 스크린샷을 "보려면" 반환된 path 로 `Read` 도구 등으로 열어야 합니다.
 
@@ -226,7 +245,8 @@ WebSocket: `/ws`. HTTP API: `/api/session/current`, `/api/session/:id/report`, `
 - **stdout 은 MCP 전용** — 모든 로그/배너는 stderr (fd 2).
 - **디스크는 보조, 메모리가 주** — disk 쓰기 실패해도 세션은 계속. fsync 대기 없음.
 - **헤드풀 only** — 사용자가 AI 의 실수를 눈으로 잡을 수 있어야 함.
-- **싱글 활성 세션** — 한 명의 개발자 = 하나의 QA 흐름. 멀티플렉싱은 필요 생기면.
+- **싱글 활성 세션** — 한 명의 개발자 = 하나의 QA 흐름. 진행 중일 때 새로 시작하면 거절. 멀티플렉싱은 필요 생기면.
+- **대시보드는 자기 자신만 들인다** — 로컬 포트라도 다른 웹사이트·다른 로컬 앱의 접근은 막는다.
 
 ---
 

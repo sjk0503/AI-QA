@@ -1,10 +1,12 @@
-import { existsSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import * as browser from '../../browser/controller.js';
 import * as snapshot from '../../browser/snapshot.js';
 import { loadConfig } from '../../config.js';
 import * as session from '../../session/manager.js';
 import { logger } from '../../logger.js';
+import { qaUrl } from './url.js';
 
 type PageState = { url: string; title: string; domHash: string };
 
@@ -225,14 +227,21 @@ export async function uploadFile(input: UploadFileInput): Promise<UploadFileResu
     const paths = Array.isArray(input.filePath) ? input.filePath : [input.filePath];
     const files: Array<{ path: string; bytes: number }> = [];
     for (const p of paths) {
-      if (!existsSync(p)) {
-        return {
-          success: false,
-          error: `File not found: ${p}`,
-          selector: input.selector,
-        };
+      // Relative paths would resolve against the MCP server's cwd, not the agent's.
+      if (!path.isAbsolute(p)) {
+        return { success: false, error: `filePath must be absolute: ${p}`, selector: input.selector };
       }
-      files.push({ path: p, bytes: statSync(p).size });
+      let size: number;
+      try {
+        const st = statSync(p);
+        if (!st.isFile()) {
+          return { success: false, error: `Not a regular file: ${p}`, selector: input.selector };
+        }
+        size = st.size;
+      } catch {
+        return { success: false, error: `File not found: ${p}`, selector: input.selector };
+      }
+      files.push({ path: p, bytes: size });
     }
 
     const markerTs = Date.now();
@@ -354,7 +363,7 @@ export async function scrollPage(input: ScrollPageInput): Promise<ScrollPageResu
 }
 
 export const navigateShape = {
-  url: z.string().url().describe('URL to navigate the active page to.'),
+  url: qaUrl('URL to navigate the active page to. http, https or file only.'),
 };
 
 const navigateInput = z.object(navigateShape);

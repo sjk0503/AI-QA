@@ -136,7 +136,7 @@ async function main() {
     // D1: HTTP endpoints
     try {
       const health = await fetch(`${dashUrl}/api/health`).then((r) => r.json());
-      const ok = health?.status === 'ok' && typeof health.uiDist === 'string';
+      const ok = health?.status === 'ok' && health.uiBuilt === true;
       record('D1a: GET /api/health responds OK', ok, JSON.stringify(health).slice(0, 140));
     } catch (err) {
       record('D1a: GET /api/health responds OK', false, err.message);

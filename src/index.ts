@@ -12,14 +12,18 @@ import * as report from './session/report.js';
 
 let dashboard: DashboardHandle | null = null;
 
-async function handleUnexpectedBrowserClose(): Promise<void> {
+async function handleUnexpectedBrowserClose(reason: string): Promise<void> {
   const active = session.getActiveSession();
   if (!active) return;
-  logger.warn({ sessionId: active.id }, 'browser died mid-session — emergency wrap');
+  logger.warn({ sessionId: active.id, reason }, 'browser went away mid-session — emergency wrap');
   preview.stopPreviewLoop();
+  // If only the QA tab was closed, Chromium is still running; don't leave it
+  // behind. Close it while the session is still active, so a start_qa_session
+  // arriving meanwhile is refused instead of getting a browser we then kill.
+  await browser.close().catch((err) => logger.warn({ err }, 'error closing browser after emergency wrap'));
   try {
     const ended = await session.endSession(
-      '(Browser disconnected unexpectedly — session auto-ended by ai-qa. State may be incomplete.)',
+      `(Browser closed unexpectedly: ${reason}. Session auto-ended by ai-qa. State may be incomplete.)`,
     );
     if (ended) {
       const reportPaths = await report.generateReport(ended);
@@ -31,8 +35,13 @@ async function handleUnexpectedBrowserClose(): Promise<void> {
   }
 }
 
-async function shutdown(signal: string, exitCode = 0): Promise<never> {
+let shuttingDown = false;
+
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
   logger.info({ signal }, 'shutting down');
+  preview.stopPreviewLoop();
   try {
     if (dashboard) await dashboard.close();
   } catch (err) {
@@ -63,6 +72,12 @@ const printBanner = (url: string): void => {
 async function main(): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGHUP', () => void shutdown('SIGHUP'));
+  // The MCP client owns our stdin. When it exits without signalling us (crash,
+  // kill -9, closed terminal), stdin ends; without this the dashboard server
+  // kept the process alive forever, with its Chromium window still open.
+  process.stdin.on('end', () => void shutdown('stdin closed'));
+  process.stdin.on('close', () => void shutdown('stdin closed'));
   process.on('uncaughtException', (err) => {
     logger.fatal({ err }, 'uncaughtException');
     void shutdown('uncaughtException', 1);

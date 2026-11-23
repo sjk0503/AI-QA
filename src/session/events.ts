@@ -14,12 +14,15 @@ export type SessionEndedPayload = {
 };
 
 export type ActionExecutingPayload = {
+  /** Pairs this event with its action:completed, even when the same tool runs twice at once. */
+  actionId: string;
   tool: string;
   input: unknown;
   timestamp: number;
 };
 
 export type ActionCompletedPayload = {
+  actionId: string;
   tool: string;
   result: unknown;
   durationMs: number;

@@ -7,9 +7,10 @@ import * as session from '../../session/manager.js';
 import * as storage from '../../session/storage.js';
 import * as report from '../../session/report.js';
 import { logger } from '../../logger.js';
+import { qaUrl } from './url.js';
 
 export const startQaSessionShape = {
-  url: z.string().url().describe('Target URL to open (e.g. http://localhost:3000).'),
+  url: qaUrl('Target URL to open (e.g. http://localhost:3000). http, https or file only.'),
   goals: z.string().optional().describe('Optional QA goal description in plain English.'),
 };
 
@@ -31,6 +32,15 @@ type StartQaSessionResult =
   | { success: false; error: string };
 
 export async function startQaSession(input: StartQaSessionInput): Promise<StartQaSessionResult> {
+  // One session at a time. Starting over an active one used to drop it
+  // silently: no report, and its console logs bled into the new session.
+  const current = session.getActiveSession();
+  if (current) {
+    return {
+      success: false,
+      error: `A QA session is already active (${current.id}, ${current.targetUrl}). Call end_qa_session first, or keep using it.`,
+    };
+  }
   try {
     const page = await browser.launch();
     snapshot.attachListeners(page);
@@ -68,6 +78,18 @@ export async function startQaSession(input: StartQaSessionInput): Promise<StartQ
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error({ err }, 'start_qa_session failed');
+    // e.g. the dev server isn't up yet: don't leave an idle Chromium window behind.
+    preview.stopPreviewLoop();
+    try {
+      const half = await session.endSession(`(start_qa_session failed: ${message})`);
+      if (half) {
+        const reportPath = await report.generateReport(half);
+        events.emit('session:ended', { sessionId: half.id, reportPath });
+      }
+    } catch (wrapErr) {
+      logger.warn({ err: wrapErr }, 'could not wrap up the half-started session');
+    }
+    await browser.close().catch(() => undefined);
     return { success: false, error: message };
   }
 }

@@ -1,4 +1,3 @@
-import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Issue, IssueSeverity, QASession } from './manager.js';
 import * as storage from './storage.js';
@@ -33,6 +32,26 @@ const formatDuration = (ms: number): string => {
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
+/**
+ * A code fence longer than any backtick run inside `lines`. Console text comes
+ * from the page under test; a log line containing ``` used to close the block
+ * early and spill the rest into the report as live Markdown.
+ */
+export const fenceFor = (lines: string[]): string => {
+  let longest = 0;
+  for (const line of lines) {
+    for (const run of line.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+  }
+  return '`'.repeat(Math.max(3, longest + 1));
+};
+
+const pushCodeBlock = (L: string[], lines: string[]): void => {
+  const fence = fenceFor(lines);
+  L.push(fence);
+  L.push(...lines);
+  L.push(fence);
+};
+
 export async function generateReport(session: QASession): Promise<ReportPaths> {
   const dir = storage.getSessionDir(session.id);
   const jsonPath = path.join(dir, 'report.json');
@@ -56,8 +75,9 @@ export async function generateReport(session: QASession): Promise<ReportPaths> {
     stats: session.stats,
   };
 
-  await writeFile(jsonPath, JSON.stringify(jsonBody, null, 2), 'utf8');
-  await writeFile(mdPath, renderMarkdown(session, summary, dir), 'utf8');
+  await storage.ensureSessionDirs(session.id);
+  await storage.writePrivateFile(jsonPath, JSON.stringify(jsonBody, null, 2));
+  await storage.writePrivateFile(mdPath, renderMarkdown(session, summary, dir));
 
   return { json: jsonPath, markdown: mdPath };
 }
@@ -161,27 +181,25 @@ const renderIssueMd = (L: string[], issue: Issue, reportDir: string): void => {
     }
   }
   if (issue.screenshotPath) {
-    const rel = path.relative(reportDir, issue.screenshotPath);
+    const rel = path.relative(reportDir, issue.screenshotPath).split(path.sep).join('/');
     L.push('');
     L.push(`![screenshot](${rel})`);
   }
   if (issue.consoleLogsAtTime && issue.consoleLogsAtTime.length > 0) {
     L.push('');
     L.push('**Console (at issue time)**:');
-    L.push('```');
-    for (const log of issue.consoleLogsAtTime) {
-      L.push(`[${log.level}] ${log.text}`);
-    }
-    L.push('```');
+    pushCodeBlock(
+      L,
+      issue.consoleLogsAtTime.map((log) => `[${log.level}] ${log.text}`),
+    );
   }
   if (issue.networkErrorsAtTime && issue.networkErrorsAtTime.length > 0) {
     L.push('');
     L.push('**Network errors (at issue time)**:');
-    L.push('```');
-    for (const err of issue.networkErrorsAtTime) {
-      L.push(`${err.method} ${err.status} ${err.statusText} - ${err.url}`);
-    }
-    L.push('```');
+    pushCodeBlock(
+      L,
+      issue.networkErrorsAtTime.map((err) => `${err.method} ${err.status} ${err.statusText} - ${err.url}`),
+    );
   }
   L.push('');
 };

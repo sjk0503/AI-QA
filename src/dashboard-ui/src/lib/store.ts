@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { Issue, Observation, QASession, ServerEvent, SessionStats, TimelineItem } from './types';
 
 type CurrentAction = {
+  actionId?: string;
   tool: string;
   input: unknown;
   startedAt: number;
@@ -144,12 +145,12 @@ export const useStore = create<DashboardState>((set, get) => ({
         return;
       }
       case 'action:executing': {
-        const { tool, input, timestamp } = event.payload;
+        const { actionId, tool, input, timestamp } = event.payload;
         set((state) => ({
-          currentAction: { tool, input, startedAt: timestamp },
+          currentAction: { ...(actionId && { actionId }), tool, input, startedAt: timestamp },
           timeline: pushTimeline(state.timeline, {
             kind: 'action',
-            id: `${tool}-${timestamp}`,
+            id: actionId ?? `${tool}-${timestamp}`,
             tool,
             input,
             startedAt: timestamp,
@@ -159,10 +160,16 @@ export const useStore = create<DashboardState>((set, get) => ({
         return;
       }
       case 'action:completed': {
-        const { tool, result, durationMs } = event.payload;
+        const { actionId, tool, result, durationMs } = event.payload;
+        // Match on actionId when the server sends one; two calls of the same
+        // tool running at once used to both be marked done by the first finish.
+        const matches = (t: TimelineItem): boolean =>
+          t.kind === 'action' &&
+          t.status === 'running' &&
+          (actionId ? t.id === actionId : t.tool === tool);
         set((state) => {
           const timeline = state.timeline.map((t) => {
-            if (t.kind === 'action' && t.tool === tool && t.status === 'running') {
+            if (t.kind === 'action' && matches(t)) {
               return {
                 ...t,
                 status: 'done' as const,
@@ -173,8 +180,9 @@ export const useStore = create<DashboardState>((set, get) => ({
             }
             return t;
           });
-          const nextCurrent =
-            state.currentAction && state.currentAction.tool === tool ? null : state.currentAction;
+          const cur = state.currentAction;
+          const finished = cur && (actionId && cur.actionId ? cur.actionId === actionId : cur.tool === tool);
+          const nextCurrent = finished ? null : cur;
           return { currentAction: nextCurrent, timeline };
         });
         return;

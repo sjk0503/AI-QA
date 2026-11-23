@@ -34,6 +34,20 @@ type PageBuffers = {
 
 const pageBuffers = new WeakMap<Page, PageBuffers>();
 
+// A chatty page (logging every frame, polling a failing endpoint) used to grow
+// these buffers without limit for the whole session. Keep the newest entries.
+export const MAX_BUFFERED_EVENTS = 1000;
+const MAX_TEXT_CHARS = 4000;
+const MAX_STACK_CHARS = 8000;
+const MAX_URL_CHARS = 2000;
+
+const cut = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)}…` : s);
+
+const pushCapped = <T>(list: T[], item: T): void => {
+  list.push(item);
+  if (list.length > MAX_BUFFERED_EVENTS) list.splice(0, list.length - MAX_BUFFERED_EVENTS);
+};
+
 const normalizeLevel = (raw: string): ConsoleLogLevel => {
   if (raw === 'warning' || raw === 'warn') return 'warn';
   if (raw === 'error' || raw === 'info' || raw === 'debug' || raw === 'log') return raw;
@@ -48,10 +62,10 @@ export function attachListeners(page: Page): void {
   pageBuffers.set(page, buffers);
 
   page.on('console', (msg) => {
-    buffers.consoleLogs.push({
+    pushCapped(buffers.consoleLogs, {
       timestamp: Date.now(),
       level: normalizeLevel(msg.type()),
-      text: msg.text(),
+      text: cut(msg.text(), MAX_TEXT_CHARS),
     });
   });
 
@@ -59,18 +73,18 @@ export function attachListeners(page: Page): void {
     const evt: ConsoleLogEvent = {
       timestamp: Date.now(),
       level: 'pageerror',
-      text: err.message,
+      text: cut(err.message, MAX_TEXT_CHARS),
     };
-    if (err.stack) evt.stack = err.stack;
-    buffers.consoleLogs.push(evt);
+    if (err.stack) evt.stack = cut(err.stack, MAX_STACK_CHARS);
+    pushCapped(buffers.consoleLogs, evt);
   });
 
   page.on('response', (resp) => {
     const status = resp.status();
     if (status >= 400) {
-      buffers.networkErrors.push({
+      pushCapped(buffers.networkErrors, {
         timestamp: Date.now(),
-        url: resp.url(),
+        url: cut(resp.url(), MAX_URL_CHARS),
         status,
         statusText: resp.statusText(),
         method: resp.request().method(),
@@ -79,9 +93,9 @@ export function attachListeners(page: Page): void {
   });
 
   page.on('requestfailed', (req) => {
-    buffers.networkErrors.push({
+    pushCapped(buffers.networkErrors, {
       timestamp: Date.now(),
-      url: req.url(),
+      url: cut(req.url(), MAX_URL_CHARS),
       status: 0,
       statusText: req.failure()?.errorText ?? 'request failed',
       method: req.method(),
@@ -227,7 +241,9 @@ export async function captureAccessibilitySnapshot(page: Page): Promise<Interact
   });
 
   return raw.map((e) => {
-    const escaped = e.name.replace(/"/g, '\\"');
+    // Escape backslashes first, then quotes, so names like `C:\temp` or `say "hi"`
+    // still produce a valid Playwright role selector.
+    const escaped = e.name.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const selectorHint = e.name ? `role=${e.role}[name="${escaped}"]` : `role=${e.role}`;
     const result: InteractiveElement = {
       role: e.role,

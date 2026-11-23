@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { logger } from '../logger.js';
 import * as events from '../session/events.js';
+import { VERSION } from '../version.js';
 import {
   clickAndVerify,
   clickAndVerifyShape,
@@ -31,8 +33,12 @@ import {
   startQaSessionShape,
 } from './tools/session.js';
 
+const isFailure = (result: unknown): boolean =>
+  typeof result === 'object' && result !== null && (result as { success?: unknown }).success === false;
+
 const toContent = (result: unknown) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+  ...(isFailure(result) && { isError: true }),
 });
 
 type ToolHandler<Args> = (args: Args) => Promise<unknown>;
@@ -40,13 +46,22 @@ type ToolHandler<Args> = (args: Args) => Promise<unknown>;
 // Wrap every tool so action:executing / action:completed fire around its
 // invocation. The dashboard timeline is driven by these events - if a tool
 // is registered without the wrapper, it is invisible on the UI even though
-// it still works functionally.
+// it still works functionally. A handler that throws still emits
+// action:completed (as a failure), so the dashboard never stays on "running".
 const withEvents = <Args>(name: string, handler: ToolHandler<Args>) =>
   async (args: Args) => {
+    const actionId = randomUUID();
     const started = Date.now();
-    events.emit('action:executing', { tool: name, input: args, timestamp: started });
-    const result = await handler(args);
+    events.emit('action:executing', { actionId, tool: name, input: args, timestamp: started });
+    let result: unknown;
+    try {
+      result = await handler(args);
+    } catch (err) {
+      logger.error({ err, tool: name }, 'tool handler threw');
+      result = { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
     events.emit('action:completed', {
+      actionId,
       tool: name,
       result,
       durationMs: Date.now() - started,
@@ -56,96 +71,138 @@ const withEvents = <Args>(name: string, handler: ToolHandler<Args>) =>
   };
 
 export async function startMcpServer(): Promise<McpServer> {
-  const server = new McpServer({ name: 'ai-qa', version: '0.3.0' });
+  const server = new McpServer({ name: 'ai-qa', version: VERSION });
 
-  server.tool(
+  server.registerTool(
     'start_qa_session',
-    'Open a headed Chromium browser, navigate to the target URL, and start a new QA session. A session directory is created at ~/.ai-qa/sessions/<id>/ for screenshots and reports. MUST be called before any other ai-qa tool. STANDARD FLOW: start_qa_session → (loop: observe_page → act → observe_page → get_console_logs on error → log_issue if broken) → end_qa_session. Always pair interactions with observe_page to orient yourself - never click blind.',
-    startQaSessionShape,
+    {
+      description:
+        'Open a headed Chromium browser, navigate to the target URL, and start a new QA session. A session directory is created at ~/.ai-qa/sessions/<id>/ for screenshots and reports. MUST be called before any other ai-qa tool. STANDARD FLOW: start_qa_session → (loop: observe_page → act → observe_page → get_console_logs on error → log_issue if broken) → end_qa_session. Always pair interactions with observe_page to orient yourself - never click blind.',
+      inputSchema: startQaSessionShape,
+    },
     withEvents('start_qa_session', startQaSession),
   );
 
-  server.tool(
+  server.registerTool(
     'observe_page',
-    'Return a compact snapshot of the current page: URL, title, interactive elements (role + name + Playwright selector hint + inViewport flag), and visible text. Elements with inViewport:false are in the DOM but outside the current viewport - use scroll_page to reach them. Lazy-loaded content will not appear until you scroll; re-call observe_page after each scroll. Call between every action to orient yourself.',
-    {},
+    {
+      description:
+        'Return a compact snapshot of the current page: URL, title, interactive elements (role + name + Playwright selector hint + inViewport flag), and visible text. Elements with inViewport:false are in the DOM but outside the current viewport - use scroll_page to reach them. Lazy-loaded content will not appear until you scroll; re-call observe_page after each scroll. Call between every action to orient yourself.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
     withEvents('observe_page', () => observePage()),
   );
 
-  server.tool(
+  server.registerTool(
     'click_and_verify',
-    'Click an element, wait, then return a before/after diff (URL / title / DOM hash / new console logs since click / new network errors since click). The tool does NOT judge whether the expectation was met - it returns raw data for the caller to interpret.',
-    clickAndVerifyShape,
+    {
+      description:
+        'Click an element, wait, then return a before/after diff (URL / title / DOM hash / new console logs since click / new network errors since click). The tool does NOT judge whether the expectation was met - it returns raw data for the caller to interpret.',
+      inputSchema: clickAndVerifyShape,
+    },
     withEvents('click_and_verify', clickAndVerify),
   );
 
-  server.tool(
+  server.registerTool(
     'fill_input',
-    'Clear and fill a form field (input / textarea / contenteditable). Fires proper input events so frameworks detect the change. Returns before/after URL+title.',
-    fillInputShape,
+    {
+      description:
+        'Clear and fill a form field (input / textarea / contenteditable). Fires proper input events so frameworks detect the change. Returns before/after URL+title.',
+      inputSchema: fillInputShape,
+    },
     withEvents('fill_input', fillInput),
   );
 
-  server.tool(
+  server.registerTool(
     'navigate',
-    'Navigate the active page to a new URL inside the current QA session. Records the URL in pagesVisited.',
-    navigateShape,
+    {
+      description:
+        'Navigate the active page to a new URL inside the current QA session. Records the URL in pagesVisited.',
+      inputSchema: navigateShape,
+    },
     withEvents('navigate', navigate),
   );
 
-  server.tool(
+  server.registerTool(
     'upload_file',
-    'Attach a file (or multiple files) to an <input type="file"> on the current page using Playwright setInputFiles. Bypasses the OS file-chooser dialog, which AI cannot drive directly. Returns before/after state + any new console/network errors so the caller can judge whether parsing succeeded.',
-    uploadFileShape,
+    {
+      description:
+        'Attach a file (or multiple files) to an <input type="file"> on the current page using Playwright setInputFiles. Bypasses the OS file-chooser dialog, which AI cannot drive directly. Returns before/after state + any new console/network errors so the caller can judge whether parsing succeeded.',
+      inputSchema: uploadFileShape,
+    },
     withEvents('upload_file', uploadFile),
   );
 
-  server.tool(
+  server.registerTool(
     'scroll_page',
-    'Scroll the current page. Use this to (a) reach interactive elements that observe_page reports as inViewport:false, (b) trigger lazy-loaded or infinite-scroll content so a follow-up observe_page will see the newly appeared elements, (c) get to the bottom before end_qa_session to confirm the whole page renders. After scrolling, call observe_page again to see what became visible. Default target is "bottom" when no args given.',
-    scrollPageShape,
+    {
+      description:
+        'Scroll the current page. Use this to (a) reach interactive elements that observe_page reports as inViewport:false, (b) trigger lazy-loaded or infinite-scroll content so a follow-up observe_page will see the newly appeared elements, (c) get to the bottom before end_qa_session to confirm the whole page renders. After scrolling, call observe_page again to see what became visible. Default target is "bottom" when no args given.',
+      inputSchema: scrollPageShape,
+    },
     withEvents('scroll_page', scrollPage),
   );
 
-  server.tool(
+  server.registerTool(
     'capture_screenshot',
-    'Save a PNG screenshot of the current page to the session directory and return its absolute path. Always saved to disk; base64 bytes are returned only when explicitly requested (token-heavy).',
-    captureScreenshotShape,
+    {
+      description:
+        'Save a PNG screenshot of the current page to the session directory and return its absolute path. Always saved to disk; base64 bytes are returned only when explicitly requested (token-heavy).',
+      inputSchema: captureScreenshotShape,
+    },
     withEvents('capture_screenshot', captureScreenshot),
   );
 
-  server.tool(
+  server.registerTool(
     'get_console_logs',
-    'Return browser console log events. By default, only logs since the last click/fill/navigate - call right after an action to see what it produced.',
-    getConsoleLogsShape,
+    {
+      description:
+        'Return browser console log events. By default, only logs since the last click/fill/navigate - call right after an action to see what it produced.',
+      inputSchema: getConsoleLogsShape,
+      annotations: { readOnlyHint: true },
+    },
     withEvents('get_console_logs', getConsoleLogs),
   );
 
-  server.tool(
+  server.registerTool(
     'get_network_errors',
-    'Return 4xx/5xx responses and failed requests. By default, only errors since the last click/fill/navigate.',
-    getNetworkErrorsShape,
+    {
+      description:
+        'Return 4xx/5xx responses and failed requests. By default, only errors since the last click/fill/navigate.',
+      inputSchema: getNetworkErrorsShape,
+      annotations: { readOnlyHint: true },
+    },
     withEvents('get_network_errors', getNetworkErrors),
   );
 
-  server.tool(
+  server.registerTool(
     'log_issue',
-    'Record a bug or defect discovered during QA. Auto-attaches a screenshot and the console/network context from the most recent action. Persisted to disk immediately.',
-    logIssueShape,
+    {
+      description:
+        'Record a bug or defect discovered during QA. Auto-attaches a screenshot and the console/network context from the most recent action. Persisted to disk immediately.',
+      inputSchema: logIssueShape,
+    },
     withEvents('log_issue', logIssue),
   );
 
-  server.tool(
+  server.registerTool(
     'log_observation',
-    'Record a non-bug note (UX concern, performance observation, suggestion). Persisted to disk immediately.',
-    logObservationShape,
+    {
+      description:
+        'Record a non-bug note (UX concern, performance observation, suggestion). Persisted to disk immediately.',
+      inputSchema: logObservationShape,
+    },
     withEvents('log_observation', logObservation),
   );
 
-  server.tool(
+  server.registerTool(
     'end_qa_session',
-    'Finalize the session: write report.json + report.md to the session directory, close the browser, and clear active session state. Returns the report paths and a summary.',
-    endQaSessionShape,
+    {
+      description:
+        'Finalize the session: write report.json + report.md to the session directory, close the browser, and clear active session state. Returns the report paths and a summary.',
+      inputSchema: endQaSessionShape,
+    },
     withEvents('end_qa_session', endQaSession),
   );
 
